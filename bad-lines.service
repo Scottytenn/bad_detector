@@ -1,0 +1,20 @@
+[Unit]
+Description=Bad Detector corner line crossing monitor
+Conflicts=bad-photos.service bad-detector.service
+After=bad-photos.service bad-detector.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=scotty
+SupplementaryGroups=video
+WorkingDirectory=/home/scotty/bad_detector
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /home/scotty/bad_detector/line_server.py --device /dev/video0 --host 0.0.0.0 --port 5000 --width 640 --height 480 --fps 120 --fourcc MJPG --jpeg-quality 60 --calibration /home/scotty/bad_detector/line_calibration.json
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+UMask=0022
+
+[Install]
+WantedBy=multi-user.target

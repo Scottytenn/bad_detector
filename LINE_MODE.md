@@ -11,7 +11,7 @@ a missed crossing. Inspect the overlays before trusting any candidate event.
 
 ```powershell
 cd D:\Project\bad_detector
-scp line_server.py line_detector.py line_page.html stream_server.py scotty@<pi-ip>:~/bad_detector/
+scp line_server.py line_detector.py line_page.html stream_server.py bad-lines.service install_line_service.sh scotty@<pi-ip>:~/bad_detector/
 ```
 
 ## Run On Pi
@@ -31,6 +31,42 @@ sudo apt install -y python3-opencv python3-flask
 Open `http://<pi-ip>:5000` from a phone or PC on a reachable local network.
 The requested camera FPS is not a promise of actual capture/processing/browser FPS.
 This page works offline; it does not fetch fonts, scripts or icons from the internet.
+
+## Replace Photo Autostart With Line Mode
+
+Assumes user `scotty` and project `/home/scotty/bad_detector`.
+Stop any manually running camera program with Ctrl+C, then:
+
+```bash
+cd ~/bad_detector
+sudo apt install -y python3-opencv python3-flask
+bash install_line_service.sh
+```
+
+The installer starts `bad-lines` immediately and enables it for future boots.
+It stops and disables `bad-photos` and the old `bad-detector` service, without
+deleting photos or calibration. System Python is used; no venv activation needed.
+The service requests 640x480 MJPG at 120 FPS and serves the page on port 5000.
+It starts without waiting for Wi-Fi; reaching the page still requires a working
+network connection. This does not create a hotspot or change network settings.
+If camera opening fails at boot, the process is restarted every five seconds.
+This retries process exits, not a live process with a stalled capture thread.
+
+```bash
+sudo systemctl status bad-lines --no-pager
+journalctl -u bad-lines -n 30 --no-pager
+sudo systemctl restart bad-lines
+```
+
+After installation, reboot and verify both autostart and the actual picture:
+
+```bash
+sudo reboot
+```
+
+Reconnect, check `systemctl is-enabled bad-lines` and
+`systemctl status bad-lines --no-pager`, then open `http://<pi-ip>:5000`.
+To run a camera program manually, stop `bad-lines` first.
 
 ## Find The Two Lines
 
@@ -82,19 +118,21 @@ after calibration is locked; manual calibration may leave that view blank.
 
 ## Stop / Return To Photo Mode
 
-Press Ctrl+C in the running terminal, then:
+If running manually, press Ctrl+C. If using autostart, disable line mode first.
+Restore photo autostart with:
 
 ```bash
-sudo systemctl start bad-photos
+sudo systemctl disable --now bad-lines
+sudo systemctl enable --now bad-photos
 ```
 
-The old stream and photo scripts are unchanged. Line mode is not installed as an
-automatic boot service. No new Python packages beyond the existing OpenCV/Flask.
+The old stream and photo scripts are unchanged. No new Python packages beyond
+the existing OpenCV/Flask.
 
 ## Local Tests
 
 ```powershell
-python -B -m unittest -v test_line_detector.py test_capture_photos.py
+python -B -m unittest -v test_line_detector.py test_capture_photos.py test_line_service.py
 ```
 
 For a Windows USB camera, use `python line_server.py --device 0 --fps 30`.
@@ -109,3 +147,4 @@ the system temporary directory. Playwright is not needed to run on the Pi.
 
 - [OpenCV Hough lines](https://docs.opencv.org/4.x/d9/db0/tutorial_hough_lines.html)
 - [OpenCV Kalman filter](https://docs.opencv.org/4.x/dd/d6a/classcv_1_1KalmanFilter.html)
+- [systemd service configuration](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html)

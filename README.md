@@ -2,6 +2,10 @@
 
 Simple Raspberry Pi camera stream with early shuttle candidate detection.
 
+For standalone boot-time photos every five minutes, see [Photo Mode](PHOTO_MODE.md).
+
+For two white lines and experimental image-plane crossing alerts, see [Corner Line Mode](LINE_MODE.md).
+
 ## 1. Copy To Pi
 
 From Windows PowerShell:

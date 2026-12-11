@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Corner Line Monitor</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 14px system-ui, sans-serif; color: #25292a; background: #f4f5f5; }
+    header { padding: 16px 20px; border-bottom: 1px solid #d5dada; background: white; display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+    h1 { margin: 0; font-size: 19px; }
+    .badge { color: #714600; background: #fff0c5; padding: 4px 8px; border-radius: 4px; font-size: 12px; }
+    main { max-width: 1440px; margin: auto; padding: 20px; display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 24px; }
+    .viewer { position: relative; width: 100%; aspect-ratio: 4 / 3; background: #151716; }
+    .viewer img { display: block; width: 100%; height: 100%; object-fit: fill; }
+    canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+    .viewer.manual { cursor: crosshair; touch-action: manipulation; }
+    .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0; }
+    button, select { font: inherit; min-height: 36px; border-radius: 4px; border: 1px solid #bcc4c0; background: white; color: #25292a; padding: 6px 10px; }
+    button { cursor: pointer; }
+    button:disabled { opacity: .5; cursor: default; }
+    button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid #25754b; outline-offset: 2px; }
+    button.primary { background: #25754b; color: white; border-color: #25754b; }
+    h2 { font-size: 15px; margin: 0 0 16px; }
+    .control { margin-bottom: 16px; }
+    .control label { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+    input[type=range] { width: 100%; margin: 0; accent-color: #25754b; }
+    aside { min-width: 0; border-left: 1px solid #d5dada; padding-left: 22px; }
+    .status-row { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; border-bottom: 1px solid #dde2df; }
+    .status-row span:last-child { font-weight: 600; text-align: right; }
+    .event-head { margin-top: 24px; display: flex; justify-content: space-between; gap: 10px; }
+    ol { padding: 0; list-style: none; margin: 0; max-height: 240px; overflow: auto; }
+    li { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; border-bottom: 1px solid #dde2df; }
+    .muted { color: #66736c; }
+    #message { min-height: 24px; margin: 6px 0; color: #9c302c; overflow-wrap: anywhere; }
+    #calibrationStep { color: #25754b; }
+    @media (max-width: 760px) {
+      header { padding: 14px; }
+      main { display: block; padding: 12px; }
+      aside { margin-top: 20px; padding: 18px 0 0; border-left: 0; border-top: 1px solid #d5dada; }
+    }
+  </style>
+</head>
+<body>
+  <header><h1>Corner Line Monitor</h1><span class="badge">Experimental &middot; Image-Plane Crossing</span></header>
+  <main>
+    <section>
+      <div class="viewer" id="viewer">
+        <img id="stream" src="/video_feed/annotated" alt="Camera stream">
+        <canvas id="overlay"></canvas>
+      </div>
+      <div class="toolbar">
+        <button id="auto" class="primary">Auto Detect</button>
+        <button id="manual">Manual Calibration</button>
+        <button id="cancel" hidden>Cancel</button>
+        <span id="calibrationStep"></span>
+      </div>
+      <div class="toolbar">
+        <label for="view">View</label>
+        <select id="view">
+          <option value="annotated">Camera</option>
+          <option value="lines">White-Line Mask</option>
+          <option value="candidate">Target Mask</option>
+          <option value="motion">Motion Mask</option>
+        </select>
+      </div>
+      <div id="message" role="status" aria-live="polite"></div>
+      <div class="status-row"><span>Lines</span><span id="source">Connecting</span></div>
+      <div class="status-row"><span>Candidate Track</span><span id="tracking">-</span></div>
+      <div class="event-head"><h2>Candidate Crossings</h2><span id="count" class="muted">0</span></div>
+      <ol id="events"><li class="muted">No events</li></ol>
+    </section>
+    <aside><h2>Detection Settings</h2><div id="settings"></div></aside>
+  </main>
+  <script>
+    const controls = [
+      ['line_threshold', 'Line Brightness', 0, 255, 1],
+      ['floor_start', 'Floor Start (%)', 0, 90, 1],
+      ['brightness_threshold', 'Target Brightness', 0, 255, 1],
+      ['motion_threshold', 'Motion Difference', 0, 255, 1],
+      ['min_area', 'Minimum Area', 1, 200, 1],
+      ['max_area', 'Maximum Area', 20, 3000, 10],
+      ['crossing_margin', 'Crossing Margin (px)', 1, 30, 1],
+      ['track_gate', 'Track Gate (px)', 5, 300, 1]
+    ];
+    const viewer = document.getElementById('viewer');
+    const stream = document.getElementById('stream');
+    const canvas = document.getElementById('overlay');
+    const context = canvas.getContext('2d');
+    const message = document.getElementById('message');
+    let points = null;
+    let pendingSaves = Promise.resolve();
+    async function api(url, body) {
+      const response = await fetch(url, body === undefined ? {} : {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Request failed');
+      return result;
+    }
+    function drawOverlay() {
+      const box = viewer.getBoundingClientRect();
+      canvas.width = Math.round(box.width * devicePixelRatio);
+      canvas.height = Math.round(box.height * devicePixelRatio);
+      context.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+      if (!points) return;
+      context.lineWidth = 2;
+      context.strokeStyle = '#ffd34f'; context.fillStyle = '#ffd34f';
+      points.forEach(([x, y], i) => {
+        context.beginPath(); context.arc(x * box.width, y * box.height, 5, 0, Math.PI * 2); context.fill();
+        if (i % 2) {
+          context.beginPath(); context.moveTo(points[i - 1][0] * box.width, points[i - 1][1] * box.height);
+          context.lineTo(x * box.width, y * box.height); context.stroke();
+        }
+      });
+    }
+    const stepNames = ['A - Start', 'A - End', 'B - Start', 'B - End', 'Saving'];
+    function manualMode(enabled) {
+      points = enabled ? [] : null;
+      viewer.classList.toggle('manual', enabled);
+      document.getElementById('cancel').hidden = !enabled;
+      document.getElementById('calibrationStep').textContent = enabled ? stepNames[0] : '';
+      document.getElementById('auto').disabled = enabled;
+      document.getElementById('manual').disabled = enabled;
+      document.getElementById('view').disabled = enabled;
+      drawOverlay();
+    }
+    document.getElementById('manual').onclick = () => {
+      document.getElementById('view').value = 'annotated';
+      stream.src = '/video_feed/annotated';
+      message.textContent = '';
+      manualMode(true);
+    };
+    document.getElementById('cancel').onclick = () => manualMode(false);
+    viewer.addEventListener('click', async (event) => {
+      if (!points || points.length >= 4) return;
+      const box = viewer.getBoundingClientRect();
+      points.push([Math.max(0, Math.min(1, (event.clientX - box.left) / box.width)),
+                   Math.max(0, Math.min(1, (event.clientY - box.top) / box.height))]);
+      document.getElementById('calibrationStep').textContent = stepNames[points.length];
+      drawOverlay();
+      if (points.length === 4) {
+        try { await api('/calibration', {points}); message.textContent = ''; }
+        catch (error) { message.textContent = error.message; }
+        finally { manualMode(false); await pollStatus(); }
+      }
+    });
+    document.getElementById('auto').onclick = async () => {
+      try { await api('/calibration', {action: 'auto'}); message.textContent = ''; await pollStatus(); }
+      catch (error) { message.textContent = error.message; }
+    };
+    document.getElementById('view').onchange = (event) => {
+      stream.src = '/video_feed/' + event.target.value;
+    };
+    stream.onload = () => {
+      if (stream.naturalWidth && stream.naturalHeight) viewer.style.aspectRatio = `${stream.naturalWidth} / ${stream.naturalHeight}`;
+      drawOverlay();
+    };
+    new ResizeObserver(drawOverlay).observe(viewer);
+    async function loadSettings() {
+      const settings = await api('/settings');
+      const parent = document.getElementById('settings');
+      controls.forEach(([key, label, min, max, step]) => {
+        const row = document.createElement('div'); row.className = 'control';
+        const caption = document.createElement('label'); caption.htmlFor = key;
+        const name = document.createElement('span'); name.textContent = label;
+        const value = document.createElement('output'); value.textContent = settings[key]; value.htmlFor = key;
+        caption.append(name, value);
+        const input = document.createElement('input');
+        Object.assign(input, {type: 'range', id: key, min, max, step, value: settings[key]});
+        input.oninput = () => { value.textContent = input.value; };
+        input.onchange = () => {
+          const selected = Number(input.value);
+          pendingSaves = pendingSaves.catch(() => {}).then(async () => {
+            try { const result = await api('/settings', {[key]: selected}); value.textContent = result[key]; message.textContent = ''; }
+            catch (error) { message.textContent = error.message; }
+          });
+        };
+        row.append(caption, input); parent.append(row);
+      });
+    }
+    async function pollStatus() {
+      try {
+        const status = await api('/line-status');
+        if (status.frame_size) viewer.style.aspectRatio = `${status.frame_size[0]} / ${status.frame_size[1]}`;
+        document.getElementById('source').textContent = status.source;
+        document.getElementById('tracking').textContent = status.tracking ? 'Active' : 'Waiting';
+        document.getElementById('count').textContent = status.event_count;
+        const list = document.getElementById('events'); list.replaceChildren();
+        if (!status.events.length) {
+          const empty = document.createElement('li'); empty.className = 'muted'; empty.textContent = 'No events'; list.append(empty);
+        }
+        status.events.slice(-10).reverse().forEach((event) => {
+          const row = document.createElement('li');
+          const label = document.createElement('span'); label.textContent = `#${event.id} | Line ${event.line}`;
+          const time = document.createElement('time'); time.textContent = new Date(event.time).toLocaleTimeString();
+          row.append(label, time); list.append(row);
+        });
+      } catch (error) { document.getElementById('source').textContent = 'Disconnected'; }
+    }
+    loadSettings().catch(error => { message.textContent = error.message; });
+    (async function poll() { await pollStatus(); setTimeout(poll, 800); })();
+  </script>
+</body>
+</html>

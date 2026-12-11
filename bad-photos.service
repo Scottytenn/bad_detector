@@ -1,0 +1,18 @@
+[Unit]
+Description=Bad Detector photo every five minutes
+Conflicts=bad-detector.service
+After=bad-detector.service
+
+[Service]
+Type=simple
+User=scotty
+WorkingDirectory=/home/scotty/bad_detector
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /home/scotty/bad_detector/capture_photos.py --device /dev/video0 --output /home/scotty/bad_detector/photos --interval 300 --width 1280 --height 800 --fourcc MJPG --jpeg-quality 95
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=20
+UMask=0022
+
+[Install]
+WantedBy=multi-user.target

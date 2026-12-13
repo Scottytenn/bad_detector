@@ -16,13 +16,12 @@ scp line_server.py line_detector.py line_page.html stream_server.py bad-lines.se
 
 ## Run On Pi
 
-Stop the automatic photo and video services, and any manually running camera
-program, before starting. These stop commands affect the current session only:
-your photo service remains enabled for the next reboot unless you disable it.
+Stop the line-mode service and any manually running camera program before starting
+another copy. For an older installation, run the autostart installer below once
+to disable the legacy photo/video services first.
 
 ```bash
-sudo systemctl stop bad-photos
-sudo systemctl stop bad-detector
+sudo systemctl stop bad-lines
 cd ~/bad_detector
 sudo apt install -y python3-opencv python3-flask
 /usr/bin/python3 line_server.py --device /dev/video0 --width 640 --height 480 --fps 120 --fourcc MJPG --jpeg-quality 60
@@ -32,7 +31,7 @@ Open `http://<pi-ip>:5000` from a phone or PC on a reachable local network.
 The requested camera FPS is not a promise of actual capture/processing/browser FPS.
 This page works offline; it does not fetch fonts, scripts or icons from the internet.
 
-## Replace Photo Autostart With Line Mode
+## Autostart On Boot
 
 Assumes user `scotty` and project `/home/scotty/bad_detector`.
 Stop any manually running camera program with Ctrl+C, then:
@@ -116,23 +115,24 @@ Larger values tolerate faster movement but increase mistaken associations.
 White-Line Mask shows the last automatic detection mask, not a continuous analysis
 after calibration is locked; manual calibration may leave that view blank.
 
-## Stop / Return To Photo Mode
+## Stop Line Mode
 
-If running manually, press Ctrl+C. If using autostart, disable line mode first.
-Restore photo autostart with:
+If running manually, press Ctrl+C. To stop the boot service for this session:
 
 ```bash
-sudo systemctl disable --now bad-lines
-sudo systemctl enable --now bad-photos
+sudo systemctl stop bad-lines
 ```
 
-The old stream and photo scripts are unchanged. No new Python packages beyond
-the existing OpenCV/Flask.
+To also disable future boot startup, use `sudo systemctl disable --now bad-lines`.
+Legacy photo/desktop experiments have been removed from this repository.
+`stream_server.py` remains a required shared camera/streaming module.
+The installer still disables legacy services installed in /etc/systemd/system
+on older Pis. Existing photos and saved calibration are not deleted.
 
 ## Local Tests
 
 ```powershell
-python -B -m unittest -v test_line_detector.py test_capture_photos.py test_line_service.py
+python -B -m unittest -v test_line_detector.py test_line_service.py
 ```
 
 For a Windows USB camera, use `python line_server.py --device 0 --fps 30`.

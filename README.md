@@ -1,146 +1,60 @@
 # Bad Detector
 
-Simple Raspberry Pi camera stream with early shuttle candidate detection.
+Raspberry Pi corner-line monitor using OpenCV. Detects two white stripes and
+reports a bright moving candidate crossing their centerlines in the image.
+This is experimental: it does not reliably identify a shuttle, detect ground
+contact, or judge IN/OUT. See [Line Mode](LINE_MODE.md) for calibration and tuning.
 
-For standalone boot-time photos every five minutes, see [Photo Mode](PHOTO_MODE.md).
+## Run On Pi
 
-For two white lines and experimental image-plane crossing alerts, see [Corner Line Mode](LINE_MODE.md).
-To replace photo autostart with line mode, run `bash install_line_service.sh` on the Pi.
-
-## 1. Copy To Pi
-
-From Windows PowerShell:
-
-```powershell
-scp -r D:\Project\bad_detector scotty@<pi-ip>:~/
-```
-
-If replacing an old copy:
-
-```powershell
-ssh scotty@<pi-ip> "rm -rf ~/bad_detector"
-scp -r D:\Project\bad_detector scotty@<pi-ip>:~/
-```
-
-## 2. Install On Pi
+Assumes user `scotty` and project `/home/scotty/bad_detector`.
+Update an existing Git checkout with `git pull --ff-only`. Do not delete the
+project folder: it may contain photos, calibration or a virtual environment.
 
 ```bash
 cd ~/bad_detector
 sudo apt update
-sudo apt install -y python3-opencv python3-flask v4l-utils
+sudo apt install -y python3-opencv python3-flask
+bash install_line_service.sh
 ```
 
-## 3. Check Camera
+Stop manually running camera programs with Ctrl+C before installation. The
+installer starts line mode now and on future boots, and disables legacy
+photo/video services. It preserves photos, calibration and network settings.
+Open `http://<pi-ip>:5000` on a reachable local network. No venv activation needed.
 
 ```bash
-v4l2-ctl --list-devices
-v4l2-ctl --device=/dev/video0 --list-formats-ext
+sudo systemctl status bad-lines --no-pager
+sudo systemctl restart bad-lines
+journalctl -u bad-lines -n 30 --no-pager
 ```
 
-## 4. Run Stream
+## Files
+
+| File | Purpose |
+| --- | --- |
+| line_server.py | Application entry point and web API |
+| line_detector.py | White-stripe detection, tracking and image-plane crossings |
+| line_page.html | Live view, calibration and settings |
+| stream_server.py | Required shared camera, streaming and detector helpers |
+| bad-lines.service | Boot-time service configuration |
+| install_line_service.sh | Install the service and disable legacy modes |
+| requirements.txt | Python dependencies |
+| test_line_detector.py | Detection, tracking, calibration and API tests |
+| test_line_service.py | Boot-service configuration tests |
+| verify_line_ui.py | Optional desktop/mobile browser checks with synthetic video |
+| LINE_MODE.md | Detailed operating instructions |
+
+Only line mode is maintained here. Legacy photo mode, desktop experiments,
+hotspot setup helper and Python caches have been removed. Previously configured
+hotspots are OS settings and are not removed by this repository cleanup.
+The installer retains legacy service names only to stop old installed copies
+from competing for the camera. It does not delete old system service files.
+
+## Tests
+
+In a Python environment with `requirements.txt` installed:
 
 ```bash
-python3 stream_server.py --device /dev/video0 --width 640 --height 480 --fps 120 --fourcc MJPG --jpeg-quality 50
-```
-
-Open from phone/laptop:
-
-```text
-http://<pi-ip>:5000
-```
-
-Debug streams:
-
-```text
-http://<pi-ip>:5000/video_feed/annotated
-http://<pi-ip>:5000/video_feed/candidate
-http://<pi-ip>:5000/video_feed/motion
-```
-
-## 5. Tune Thresholds
-
-The web page has sliders for:
-
-```text
-Brightness  higher = only very white objects
-Motion      higher = only faster/bigger changes
-Min area    higher = ignore tiny noise
-Max area    lower = ignore people/hands/large reflections
-```
-
-Startup defaults can also be changed:
-
-```bash
-python3 stream_server.py --device /dev/video0 --fourcc MJPG --brightness-threshold 170 --motion-threshold 22 --min-area 3 --max-area 500
-```
-
-## 6. Optional Pi Hotspot
-
-This may disconnect Wi-Fi SSH. Use Ethernet SSH while testing hotspot mode.
-
-```bash
-chmod +x setup_hotspot.sh
-./setup_hotspot.sh BadDetector badminton123
-```
-
-Phone connects to:
-
-```text
-SSID: BadDetector
-Password: badminton123
-```
-
-Then open:
-
-```text
-http://10.42.0.1:5000
-```
-
-## 7. Autostart On Boot
-
-This assumes:
-
-```text
-Project: /home/scotty/bad_detector
-Venv:    /home/scotty/bad_detector/venv
-User:    scotty
-```
-
-Create the venv if needed:
-
-```bash
-cd ~/bad_detector
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
-```
-
-Install and start the service:
-
-```bash
-chmod +x install_service.sh
-./install_service.sh
-```
-
-Useful commands:
-
-```bash
-sudo systemctl status bad-detector
-sudo systemctl restart bad-detector
-sudo systemctl stop bad-detector
-journalctl -u bad-detector -f
-```
-
-## Local Laptop Test
-
-```powershell
-python .\test_shuttle.py --camera 0 --width 640 --height 480 --fps 60 --dshow
-```
-
-Keyboard controls:
-
-```text
-q      quit
-[ / ]  lower / raise brightness threshold
-- / =  lower / raise motion threshold
+python -B -m unittest -v test_line_detector.py test_line_service.py
 ```

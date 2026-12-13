@@ -1,3 +1,5 @@
 /photos/
 /line_calibration.json
 /line_calibration.tmp
+__pycache__/
+*.py[cod]

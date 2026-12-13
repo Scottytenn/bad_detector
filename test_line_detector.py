@@ -62,61 +62,84 @@ class GeometryTests(unittest.TestCase):
         self.assertEqual(signed_distance((12, 5), [[0, 3], [20, 3]]), 2)
 
 
-class CrossingTests(unittest.TestCase):
+class OutsideMotionTests(unittest.TestCase):
     def setUp(self):
         self.detector = CornerDetector()
-        self.detector.lines = np.array([[[100, 20], [100, 200]], [[200, 20], [300, 20]]], float)
+        self.detector.shape = (201, 301)
+        lines = np.array([[[100, 20], [100, 200]], [[200, 20], [300, 20]]], float)
+        self.detector.set_lines((lines / [300, 200]).reshape(4, 2).tolist(), inside_point=[0.5, 0.4])
 
     def observe(self, point, now, hits=4):
         self.detector.track_hits = hits
-        self.detector._crossings(np.array(point), now)
+        self.detector._outside_motion(np.array(point), now)
 
-    def test_crossing_both_directions(self):
+    def test_first_observation_outside_does_not_need_a_crossing(self):
         self.observe((85, 80), 0)
-        self.observe((115, 80), 1)
-        self.observe((85, 80), 2)
-        self.assertEqual(self.detector.event_count, 2)
+        self.assertEqual(self.detector.event_count, 1)
         self.assertEqual(self.detector.events[0]["line"], "A")
-        self.assertEqual(self.detector.events[0]["kind"], "image-plane crossing")
-        np.testing.assert_allclose(self.detector.events[0]["point"], [100, 80])
+        self.assertEqual(self.detector.events[0]["kind"], "outside motion")
+        np.testing.assert_allclose(self.detector.events[0]["point"], [85, 80])
+
+    def test_inside_is_quiet_and_outside_episode_is_not_repeated(self):
+        self.observe((115, 80), 0)
+        self.assertEqual(self.detector.event_count, 0)
+        self.observe((85, 80), 1)
+        self.observe((75, 80), 2)
+        self.assertEqual(self.detector.event_count, 1)
+        self.observe((115, 80), 3)
+        self.assertFalse(self.detector.status()["alarm_active"])
+        self.observe((85, 80), 4)
+        self.assertEqual(self.detector.event_count, 2)
 
     def test_deadband_prevents_jitter_events(self):
         for index, x in enumerate((99, 101, 99, 102, 100)):
             self.observe((x, 80), index)
         self.assertEqual(self.detector.event_count, 0)
 
-    def test_neutral_observation_does_not_hide_a_crossing(self):
-        self.observe((90, 80), 0)
-        self.observe((100, 80), 0.1)
-        self.observe((110, 80), 0.2)
-        self.assertEqual(self.detector.event_count, 1)
-
-    def test_no_crossing_of_infinite_extension(self):
+    def test_outside_half_plane_is_not_limited_to_segment_length(self):
         self.observe((90, 250), 0)
-        self.observe((110, 250), 1)
-        self.assertEqual(self.detector.event_count, 0)
+        self.assertEqual(self.detector.event_count, 1)
 
     def test_new_unconfirmed_candidate_does_not_trigger(self):
         self.observe((90, 80), 0, hits=1)
-        self.observe((110, 80), 1, hits=2)
+        self.observe((85, 80), 1, hits=2)
         self.assertEqual(self.detector.event_count, 0)
+        self.observe((80, 80), 2, hits=3)
+        self.assertEqual(self.detector.event_count, 1)
 
-    def test_track_reset_prevents_crossing_across_occlusion(self):
+    def test_reacquisition_outside_can_alert_again(self):
         self.observe((90, 80), 0)
         self.detector._reset_track()
-        self.observe((110, 80), 1)
-        self.assertEqual(self.detector.event_count, 0)
+        self.observe((85, 80), 1)
+        self.assertEqual(self.detector.event_count, 2)
 
     def test_second_line_and_cooldown(self):
         self.observe((250, 10), 0)
         self.observe((250, 30), 1)
         self.observe((250, 10), 1.1)
-        self.assertEqual(self.detector.event_count, 1)
+        self.assertEqual(self.detector.event_count, 2)
         self.assertEqual(self.detector.events[0]["line"], "B")
+
+    def test_missing_inside_reference_disables_alarm(self):
+        self.detector.inside_point = None
+        self.observe((90, 80), 0)
+        self.assertEqual(self.detector.event_count, 0)
+
+    def test_endpoint_order_does_not_change_inside_outside(self):
+        self.detector.lines = self.detector.lines[:, ::-1]
+        self.observe((115, 80), 0)
+        self.assertEqual(self.detector.event_count, 0)
+        self.observe((85, 80), 1)
+        self.assertEqual(self.detector.event_count, 1)
+
+    def test_outside_both_boundaries_reports_both_lines(self):
+        self.observe((85, 10), 0)
+        self.assertEqual(self.detector.event_count, 2)
+        self.assertEqual(self.detector.status()["outside_lines"], ["A", "B"])
 
     def test_actual_frames_generate_event(self):
         detector = CornerDetector()
-        detector.set_lines([[0.5, 0.1], [0.5, 0.9], [0.1, 0.9], [0.9, 0.9]])
+        detector.set_lines([[0.5, 0.1], [0.5, 0.9], [0.1, 0.9], [0.9, 0.9]], inside_point=[0.8, 0.5])
         blank = np.full((240, 320), 40, np.uint8)
         detector.process(blank)
         for x in (120, 132, 144, 156, 168, 180):
@@ -135,6 +158,29 @@ class CrossingTests(unittest.TestCase):
         self.assertEqual(self.detector.event_count, 0)
         self.assertEqual(self.detector.track_hits, 1)
 
+    def test_larger_inside_candidate_does_not_hide_outside_motion(self):
+        detector = CornerDetector()
+        detector.set_lines([[0.5, 0.1], [0.5, 0.9], [0.1, 0.9], [0.9, 0.9]], inside_point=[0.2, 0.5])
+        blank = np.full((240, 320), 40, np.uint8)
+        detector.process(blank)
+        for index in range(5):
+            frame = blank.copy()
+            cv2.circle(frame, (50 + index * 12, 80), 7, 250, -1)
+            cv2.circle(frame, (180 + index * 12, 100), 4, 250, -1)
+            detector.process(frame)
+        self.assertEqual(detector.event_count, 1)
+        self.assertTrue(detector.status()["alarm_active"])
+
+    def test_stationary_outside_object_is_quiet(self):
+        detector = CornerDetector()
+        detector.set_lines([[0.5, 0.1], [0.5, 0.9], [0.1, 0.9], [0.9, 0.9]], inside_point=[0.2, 0.5])
+        frame = np.full((240, 320), 40, np.uint8)
+        cv2.circle(frame, (220, 100), 4, 250, -1)
+        for _ in range(6):
+            detector.process(frame)
+        self.assertEqual(detector.event_count, 0)
+        self.assertFalse(detector.status()["alarm_active"])
+
 
 class CalibrationTests(unittest.TestCase):
     def test_saved_calibration_survives_restart_and_scales(self):
@@ -143,15 +189,30 @@ class CalibrationTests(unittest.TestCase):
             detector = CornerDetector(calibration_path=path)
             points = [[0.5, 0.8], [0.05, 0.5], [0.5, 0.8], [0.95, 0.5]]
             detector.set_lines(points)
+            detector.set_inside_point([0.5, 0.5])
             loaded = CornerDetector(calibration_path=path)
             loaded.process(np.zeros((480, 640), np.uint8))
             self.assertEqual(loaded.line_source, "saved")
+            np.testing.assert_allclose(loaded.inside_point, [0.5, 0.5])
             np.testing.assert_allclose(loaded.lines[0, 0], [319.5, 383.2])
             loaded.process(np.zeros((720, 1280), np.uint8))
             np.testing.assert_allclose(loaded.lines[0, 0], [639.5, 575.2])
             loaded.reset_lines()
             self.assertFalse(path.exists())
             self.assertIsNone(loaded.lines)
+            self.assertIsNone(loaded.inside_point)
+
+    def test_old_calibration_gets_an_inferred_inside_reference(self):
+        detector = CornerDetector()
+        detector.set_lines([[0.5, 0.85], [0.05, 0.5], [0.5, 0.85], [0.95, 0.5]])
+        self.assertEqual(detector.inside_source, "inferred")
+        self.assertLess(detector.inside_point[1], 0.85)
+
+    def test_inside_point_on_boundary_is_rejected(self):
+        detector = CornerDetector()
+        detector.set_lines([[0.5, 0.85], [0.05, 0.5], [0.5, 0.85], [0.95, 0.5]])
+        with self.assertRaises(ValueError):
+            detector.set_inside_point([0.5, 0.85])
 
     def test_invalid_points_and_parallel_lines_rejected(self):
         for points in (None, [], [[0, 0]] * 4,
@@ -186,6 +247,10 @@ class WebTests(unittest.TestCase):
         response = self.client.post("/calibration", json={"points": points})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json["source"], "manual")
+        inside = self.client.post("/calibration", json={"action": "inside", "point": [0.5, 0.5]})
+        self.assertEqual(inside.status_code, 200)
+        self.assertEqual(inside.json["inside_source"], "manual")
+        self.assertEqual(inside.json["inside_point"], [0.5, 0.5])
         self.assertEqual(self.client.post("/calibration", json={"action": "auto"}).json["source"], "searching")
 
     def test_malformed_requests_return_400(self):

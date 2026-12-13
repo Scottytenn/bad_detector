@@ -50,7 +50,7 @@
   </style>
 </head>
 <body>
-  <header><h1>Corner Line Monitor</h1><span class="badge">Experimental &middot; Image-Plane Crossing</span></header>
+  <header><h1>Corner Line Monitor</h1><span class="badge">Experimental &middot; Outside Motion</span></header>
   <main>
     <section>
       <div class="viewer" id="viewer">
@@ -60,6 +60,7 @@
       <div class="toolbar">
         <button id="auto" class="primary">Auto Detect</button>
         <button id="manual">Manual Calibration</button>
+        <button id="inside" disabled>Set Court Side</button>
         <button id="cancel" hidden>Cancel</button>
         <span id="calibrationStep"></span>
       </div>
@@ -74,10 +75,12 @@
       </div>
       <div id="message" role="status" aria-live="polite"></div>
       <div class="status-row"><span>Lines</span><span id="source">Connecting</span></div>
+      <div class="status-row"><span>Court Side</span><span id="insideSource">Missing</span></div>
+      <div class="status-row"><span>Outside Motion</span><span id="alarm">Waiting</span></div>
       <div class="status-row"><span>Candidate Track</span><span id="tracking">-</span></div>
-      <div class="event-head"><h2>Candidate Crossings</h2><span id="count" class="muted">0</span></div>
+      <div class="event-head"><h2>Outside Motion Events</h2><span id="count" class="muted">0</span></div>
       <ol id="events"><li class="muted">No events</li></ol>
-      <div class="event-head"><h2>Crossing Snapshots</h2><span id="snapshotCount" class="muted">0</span></div>
+      <div class="event-head"><h2>Event Snapshots</h2><span id="snapshotCount" class="muted">0</span></div>
       <p id="snapshotError" role="status" aria-live="polite"></p>
       <p id="snapshotEmpty" class="muted">No snapshots</p>
       <div id="snapshots" class="snapshot-grid"></div>
@@ -92,7 +95,7 @@
       ['motion_threshold', 'Motion Difference', 0, 255, 1],
       ['min_area', 'Minimum Area', 1, 200, 1],
       ['max_area', 'Maximum Area', 20, 3000, 10],
-      ['crossing_margin', 'Crossing Margin (px)', 1, 30, 1],
+      ['crossing_margin', 'Boundary Margin (px)', 1, 30, 1],
       ['track_gate', 'Track Gate (px)', 5, 300, 1]
     ];
     const viewer = document.getElementById('viewer');
@@ -101,6 +104,7 @@
     const context = canvas.getContext('2d');
     const message = document.getElementById('message');
     let points = null;
+    let selectingInside = false;
     let pendingSaves = Promise.resolve();
     let snapshotSignature = '';
     async function api(url, body) {
@@ -129,12 +133,14 @@
     }
     const stepNames = ['A - Start', 'A - End', 'B - Start', 'B - End', 'Saving'];
     function manualMode(enabled) {
+      selectingInside = false;
       points = enabled ? [] : null;
       viewer.classList.toggle('manual', enabled);
       document.getElementById('cancel').hidden = !enabled;
       document.getElementById('calibrationStep').textContent = enabled ? stepNames[0] : '';
       document.getElementById('auto').disabled = enabled;
       document.getElementById('manual').disabled = enabled;
+      document.getElementById('inside').disabled = enabled;
       document.getElementById('view').disabled = enabled;
       drawOverlay();
     }
@@ -145,7 +151,25 @@
       manualMode(true);
     };
     document.getElementById('cancel').onclick = () => manualMode(false);
+    document.getElementById('inside').onclick = () => {
+      document.getElementById('view').value = 'annotated';
+      stream.src = '/video_feed/annotated';
+      message.textContent = '';
+      manualMode(true);
+      points = null;
+      selectingInside = true;
+      document.getElementById('calibrationStep').textContent = 'Court - Inside';
+    };
     viewer.addEventListener('click', async (event) => {
+      if (selectingInside) {
+        const box = viewer.getBoundingClientRect();
+        const point = [(event.clientX - box.left) / box.width, (event.clientY - box.top) / box.height];
+        selectingInside = false;
+        try { await api('/calibration', {action: 'inside', point}); message.textContent = ''; }
+        catch (error) { message.textContent = error.message; }
+        finally { manualMode(false); await pollStatus(); }
+        return;
+      }
       if (!points || points.length >= 4) return;
       const box = viewer.getBoundingClientRect();
       points.push([Math.max(0, Math.min(1, (event.clientX - box.left) / box.width)),
@@ -206,12 +230,13 @@
           const figure = document.createElement('figure'); figure.className = 'snapshot';
           const open = document.createElement('a');
           open.href = item.url; open.target = '_blank'; open.rel = 'noopener';
-          open.setAttribute('aria-label', `Open line ${item.line} crossing snapshot`);
+          open.setAttribute('aria-label', `Open line ${item.line} event snapshot`);
           const img = document.createElement('img');
-          img.src = item.url; img.alt = `Line ${item.line} crossing`; img.loading = 'lazy';
+          img.src = item.url; img.alt = `Line ${item.line} event`; img.loading = 'lazy';
           open.append(img);
           const caption = document.createElement('figcaption');
-          const label = document.createElement('strong'); label.textContent = `Line ${item.line}`;
+          const label = document.createElement('strong');
+          label.textContent = `Line ${item.line} | ${item.kind === 'outside motion' ? 'Outside' : 'Crossing'}`;
           const download = document.createElement('a');
           download.href = item.download_url; download.textContent = 'Download'; download.download = item.filename;
           const timestamp = document.createElement('time'); timestamp.dateTime = item.time;
@@ -225,6 +250,10 @@
         const status = await api('/line-status');
         if (status.frame_size) viewer.style.aspectRatio = `${status.frame_size[0]} / ${status.frame_size[1]}`;
         document.getElementById('source').textContent = status.source;
+        document.getElementById('insideSource').textContent = status.inside_source;
+        document.getElementById('inside').disabled = !status.lines || points !== null || selectingInside;
+        document.getElementById('alarm').textContent = status.alarm_active ? 'ALARM ' + status.outside_lines.join('/') : 'Waiting';
+        document.getElementById('alarm').style.color = status.alarm_active ? '#b12724' : '';
         document.getElementById('tracking').textContent = status.tracking ? 'Active' : 'Waiting';
         document.getElementById('count').textContent = status.event_count;
         document.getElementById('snapshotError').textContent = status.snapshot_error || '';
@@ -234,7 +263,7 @@
         }
         status.events.slice(-10).reverse().forEach((event) => {
           const row = document.createElement('li');
-          const label = document.createElement('span'); label.textContent = `#${event.id} | Line ${event.line}`;
+          const label = document.createElement('span'); label.textContent = `#${event.id} | Line ${event.line} | Outside`;
           const time = document.createElement('time'); time.textContent = new Date(event.time).toLocaleTimeString();
           row.append(label, time); list.append(row);
         });

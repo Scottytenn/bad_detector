@@ -86,6 +86,10 @@ def main():
                         box = viewer.bounding_box()
                         viewer.click(position={"x": x * box["width"], "y": y * box["height"]})
                     page.wait_for_function("document.querySelector('#source').textContent === 'manual'")
+                    page.locator('#inside').click()
+                    box = viewer.bounding_box()
+                    viewer.click(position={"x": box['width'] * 0.5, "y": box['height'] * 0.5})
+                    page.wait_for_function("document.querySelector('#insideSource').textContent === 'manual'")
                     assert page.locator("#message").inner_text() == ""
                     page.locator("#motion_threshold").evaluate("e => { e.value = 30; e.dispatchEvent(new Event('input')); e.dispatchEvent(new Event('change')); }")
                     page.wait_for_function("document.querySelector('#motion_threshold').previousElementSibling.querySelector('output').textContent === '30'")
@@ -131,7 +135,7 @@ def main():
                     assert not errors, errors
                     page.locator('#auto').click()
                     page.wait_for_function("document.querySelector('#source').textContent === 'auto'")
-                    print(f"PASS {name}: camera, calibration, settings, actual crossing, snapshot preview/download, layout, JS")
+                    print(f"PASS {name}: camera, court-side calibration, outside motion, snapshot preview/download, layout, JS")
                     page.close()
             finally:
                 browser.close()

@@ -1,8 +1,9 @@
 # Bad Detector
 
 Raspberry Pi corner-line monitor using OpenCV. Detects two white stripes and
-reports a bright moving candidate crossing their centerlines in the image.
-Crossing events save annotated screenshots for preview and download on the web page.
+alarms when a bright moving candidate appears outside either calibrated line.
+No previous inside observation or crossing is required. Events save annotated
+screenshots for preview and download on the web page.
 This is experimental: it does not reliably identify a shuttle, detect ground
 contact, or judge IN/OUT. See [Line Mode](LINE_MODE.md) for calibration and tuning.
 
@@ -38,8 +39,8 @@ journalctl -u bad-lines -n 30 --no-pager
 | File | Purpose |
 | --- | --- |
 | line_server.py | Application entry point and web API |
-| line_detector.py | White-stripe detection, tracking and image-plane crossings |
-| snapshot_store.py | Persistent crossing screenshots, capped at the latest 50 |
+| line_detector.py | White-stripe detection, court-side calibration and outside-motion alerts |
+| snapshot_store.py | Persistent event screenshots, capped at the latest 50 |
 | line_page.html | Live view, calibration and settings |
 | stream_server.py | Required shared camera, streaming and detector helpers |
 | bad-lines.service | Boot-time service configuration |

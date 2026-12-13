@@ -33,6 +33,22 @@ def intersection(first, second):
     return start + t * (end - start), float(t), float(u)
 
 
+def infer_inside_point(lines):
+    result = intersection(*lines)
+    if result is None:
+        return None
+    corner = result[0]
+    if (corner < 0).any() or (corner > 1).any():
+        return None
+    ends = [line[np.argmax(np.linalg.norm(line - corner, axis=1))] for line in lines]
+    point = corner + 0.3 * (ends[0] + ends[1] - 2 * corner)
+    if (point < 0).any() or (point > 1).any():
+        return None
+    if any(abs(signed_distance(point, line)) < 0.001 for line in lines):
+        return None
+    return point
+
+
 def stripe_centerline(line, white):
     direction = line[1] - line[0]
     direction /= np.linalg.norm(direction)
@@ -140,6 +156,8 @@ class CornerDetector(ShuttleDetector):
         self.track_gate = 60
         self.calibration_path = Path(calibration_path) if calibration_path else None
         self.normalized_lines = None
+        self.inside_point = None
+        self.inside_source = "missing"
         self.lines = None
         self.shape = None
         self.line_source = "searching"
@@ -158,8 +176,16 @@ class CornerDetector(ShuttleDetector):
             try:
                 data = json.loads(self.calibration_path.read_text(encoding="utf-8"))
                 self.normalized_lines = self.validate_points(data["points"]).reshape(2, 2, 2)
+                if data.get("inside_point") is not None:
+                    self.inside_point = self.validate_inside(data["inside_point"], self.normalized_lines)
+                    self.inside_source = "saved"
+                else:
+                    self.inside_point = infer_inside_point(self.normalized_lines)
+                    self.inside_source = "inferred" if self.inside_point is not None else "missing"
                 self.line_source = "saved"
             except (OSError, ValueError, TypeError, KeyError):
+                self.normalized_lines = self.inside_point = None
+                self.inside_source = "missing"
                 LOG.warning("Ignoring invalid calibration file %s", self.calibration_path)
 
     @staticmethod
@@ -180,13 +206,36 @@ class CornerDetector(ShuttleDetector):
         if self.calibration_path:
             self.calibration_path.parent.mkdir(parents=True, exist_ok=True)
             temporary = self.calibration_path.with_suffix(".tmp")
-            temporary.write_text(json.dumps({"points": self.normalized_lines.reshape(4, 2).tolist()}), encoding="utf-8")
+            temporary.write_text(json.dumps({"points": self.normalized_lines.reshape(4, 2).tolist(),
+                                            "inside_point": None if self.inside_point is None else self.inside_point.tolist()}), encoding="utf-8")
             temporary.replace(self.calibration_path)
 
-    def set_lines(self, points):
+    @staticmethod
+    def validate_inside(point, lines):
+        point = np.asarray(point, dtype=float)
+        if point.shape != (2,) or not np.isfinite(point).all() or (point < 0).any() or (point > 1).any():
+            raise ValueError("Expected an inside [x, y] point between zero and one")
+        if any(abs(signed_distance(point, line)) < 0.001 for line in lines):
+            raise ValueError("Choose an inside point away from both lines")
+        return point
+
+    def set_inside_point(self, point):
+        with self.settings_lock:
+            if self.normalized_lines is None:
+                raise ValueError("Calibrate the two lines first")
+            self.inside_point = self.validate_inside(point, self.normalized_lines)
+            self.inside_source = "manual"
+            self.last_event_times = [-math.inf, -math.inf]
+            self._reset_track()
+            self._persist()
+
+    def set_lines(self, points, inside_point=None):
         normalized = self.validate_points(points).reshape(2, 2, 2)
+        inside = self.validate_inside(inside_point, normalized) if inside_point is not None else infer_inside_point(normalized)
         with self.settings_lock:
             self.normalized_lines = normalized
+            self.inside_point = inside
+            self.inside_source = "manual" if inside_point is not None else "inferred" if inside is not None else "missing"
             self.line_source = "manual"
             if self.shape:
                 self.lines = normalized * np.array([self.shape[1] - 1, self.shape[0] - 1])
@@ -199,6 +248,8 @@ class CornerDetector(ShuttleDetector):
             if self.calibration_path:
                 self.calibration_path.unlink(missing_ok=True)
             self.normalized_lines = self.lines = self.auto_previous = None
+            self.inside_point = None
+            self.inside_source = "missing"
             self.line_source = "searching"
             self.auto_hits = self.processed_count = 0
             self.last_event_times = [-math.inf, -math.inf]
@@ -209,7 +260,8 @@ class CornerDetector(ShuttleDetector):
         self.track_point = None
         self.track_time = None
         self.track_hits = 0
-        self.side_points = [None, None]
+        self.outside_lines = []
+        self.outside_latched = set()
         self.trail.clear()
 
     def get_settings(self):
@@ -246,30 +298,39 @@ class CornerDetector(ShuttleDetector):
                     self.normalized_lines.reshape(4, 2).tolist(), "events": list(self.events),
                     "event_count": self.event_count, "tracking": self.track_hits >= 3,
                     "snapshot_error": self.snapshot_error,
+                    "inside_point": None if self.inside_point is None else self.inside_point.tolist(),
+                    "inside_source": self.inside_source,
+                    "alarm_active": self.track_hits >= 3 and bool(self.outside_lines),
+                    "outside_lines": ["AB"[index] for index in self.outside_lines],
                     "frame_size": None if self.shape is None else [self.shape[1], self.shape[0]]}
 
-    def _crossings(self, point, now):
-        if self.lines is None:
-            return
+    def _outside_indices(self, point):
+        if self.lines is None or self.inside_point is None or self.shape is None:
+            return []
+        inside = self.inside_point * np.array([self.shape[1] - 1, self.shape[0] - 1])
+        outside = []
         for index, line in enumerate(self.lines):
             distance = signed_distance(point, line)
-            if abs(distance) < self.crossing_margin:
+            if distance * signed_distance(inside, line) < 0 and abs(distance) >= self.crossing_margin:
+                outside.append(index)
+        return outside
+
+    def _outside_motion(self, point, now):
+        self.outside_lines = self._outside_indices(point)
+        self.outside_latched.intersection_update(self.outside_lines)
+        if self.track_hits < 3:
+            return
+        for index in self.outside_lines:
+            if index in self.outside_latched or now - self.last_event_times[index] <= 0.5:
                 continue
-            previous = self.side_points[index]
-            if previous is not None:
-                old_point, old_distance = previous
-                if old_distance * distance < 0:
-                    result = intersection((old_point, point), line)
-                    if self.track_hits >= 3 and result is not None and 0 <= result[1] <= 1 and \
-                            0 <= result[2] <= 1 and now - self.last_event_times[index] > 0.5:
-                        self.event_count += 1
-                        event = {"id": self.event_count, "line": "AB"[index],
-                                 "time": datetime.now().astimezone().isoformat(timespec="milliseconds"),
-                                 "point": result[0].tolist(), "kind": "image-plane crossing"}
-                        self.events.append(event)
-                        self.last_event_times[index] = now
-                        LOG.info("Candidate crossing line %s: %s", event["line"], event["point"])
-            self.side_points[index] = (np.array(point), distance)
+            self.event_count += 1
+            event = {"id": self.event_count, "line": "AB"[index],
+                     "time": datetime.now().astimezone().isoformat(timespec="milliseconds"),
+                     "point": np.asarray(point, dtype=float).tolist(), "kind": "outside motion"}
+            self.events.append(event)
+            self.last_event_times[index] = now
+            self.outside_latched.add(index)
+            LOG.info("Outside moving candidate at line %s: %s", event["line"], event["point"])
 
     def _track(self, candidates, now):
         if self.track_time is not None and now - self.track_time > 0.25:
@@ -285,7 +346,7 @@ class CornerDetector(ShuttleDetector):
                     np.linalg.norm(np.array(ranked[0][5:7]) - self.track_point) <= self.track_gate * 2:
                 selected = ranked[0]
             else:
-                # Never infer a crossing from predicted points or bridge a missing observation.
+                # Never infer outside motion from a predicted point or a missing observation.
                 self._reset_track()
         if selected is None:
             if not candidates:
@@ -301,7 +362,7 @@ class CornerDetector(ShuttleDetector):
             self.kalman.correct(np.array([[selected[5]], [selected[6]]], np.float32))
         point = np.array(selected[5:7], dtype=float)
         self.track_hits += 1
-        self._crossings(point, now)
+        self._outside_motion(point, now)
         self.track_point, self.track_time = point, now
         self.trail.append(tuple(point.astype(int)))
         return selected
@@ -330,6 +391,8 @@ class CornerDetector(ShuttleDetector):
                 if self.auto_hits >= 3:
                     self.lines = np.clip(found, [0, 0], [gray.shape[1] - 1, gray.shape[0] - 1])
                     self.normalized_lines = self.lines / np.array([gray.shape[1] - 1, gray.shape[0] - 1])
+                    self.inside_point = infer_inside_point(self.normalized_lines)
+                    self.inside_source = "inferred" if self.inside_point is not None else "missing"
                     self.line_source = "auto"
                     try:
                         self._persist()
@@ -346,22 +409,28 @@ class CornerDetector(ShuttleDetector):
         candidates = self.find_candidates(candidate_mask)
         now = time.monotonic()
         old_count = self.event_count
-        selected = self._track(candidates, now)
+        outside_candidates = [item for item in candidates if self._outside_indices(item[5:7])]
+        selected = self._track(outside_candidates, now)
         annotated = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
         if self.lines is not None:
             for index, line in enumerate(self.lines):
-                color = (0, 0, 255) if now - self.last_event_times[index] < 2 else (50, 220, 50)
+                color = (0, 0, 255) if self.track_hits >= 3 and index in self.outside_lines else (50, 220, 50)
                 a, b = [tuple(np.rint(point).astype(int)) for point in line]
                 cv2.line(annotated, a, b, color, 2, cv2.LINE_AA)
                 label_point = tuple(np.rint(np.mean(line, axis=0)).astype(int))
                 cv2.putText(annotated, "AB"[index], label_point, cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
+        if self.inside_point is not None:
+            inside = np.rint(self.inside_point * [gray.shape[1] - 1, gray.shape[0] - 1]).astype(int)
+            cv2.circle(annotated, tuple(inside), 5, (50, 220, 50), -1)
+            cv2.putText(annotated, "IN", (max(0, min(gray.shape[1] - 24, inside[0] + 8)),
+                                        max(16, inside[1] - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (50, 220, 50), 1)
         for candidate in candidates[:8]:
             _, x, y, width, height, _, _ = candidate
             color = (0, 220, 255) if candidate is selected else (180, 180, 180)
             cv2.rectangle(annotated, (x, y), (x + width, y + height), color, 1)
         self.draw_trail(annotated)
-        if now - max(self.last_event_times) < 2 and self.events:
-            label = "CROSSING " + self.events[-1]["line"] + " (image only)"
+        if self.track_hits >= 3 and self.outside_lines:
+            label = "OUTSIDE MOTION " + "/".join("AB"[index] for index in self.outside_lines) + " (image only)"
             cv2.putText(annotated, label, (10, 80), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
         self.frame_count += 1
         if now - self.last_time >= 1 or now < self.last_time:
@@ -379,11 +448,11 @@ class CornerDetector(ShuttleDetector):
                 cv2.putText(captured, f"Line {event['line']} | {event['time']}", (10, captured.shape[0] - 12),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 220, 255), 1)
                 try:
-                    event["snapshot_url"] = self.snapshots.save(captured, event["line"])
+                    event["snapshot_url"] = self.snapshots.save(captured, event["line"], kind=event["kind"])
                     self.snapshot_error = None
                 except (OSError, cv2.error):
                     self.snapshot_error = "Could not save snapshot; check SD card space and permissions"
-                    LOG.exception("Crossing %s snapshot failed", event["id"])
+                    LOG.exception("Outside event %s snapshot failed", event["id"])
         self.prev_gray = gray.copy()
         return {"annotated": annotated, "candidate": cv2.cvtColor(candidate_mask, cv2.COLOR_GRAY2BGR),
                 "motion": cv2.cvtColor(motion, cv2.COLOR_GRAY2BGR),

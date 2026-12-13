@@ -1,11 +1,11 @@
-# Corner Line Crossing Mode
+# Corner Outside-Motion Mode
 
 Experimental OpenCV prototype. It finds two white stripes meeting at a visible
-foreground corner and detects a tracked bright moving candidate crossing their
-centerlines in the image. It does NOT identify the shuttle with a trained model,
+foreground corner and alarms on a tracked bright moving candidate outside either
+line in the image. No previous crossing is needed. It does NOT identify a shuttle with a trained model,
 detect first ground contact, or make IN/OUT calls. Shoes, rackets and changing
 reflections can produce false detections. A missed or occluded target can produce
-a missed crossing. Inspect the overlays before trusting any candidate event.
+a missed alert. Inspect the overlays before trusting any candidate event.
 
 ## Copy From Windows
 
@@ -98,21 +98,42 @@ Auto Detect or recalibrate manually. Coordinates are normalized, but a different
 resolution may change camera crop/FOV and still require a new calibration.
 Settings sliders and the recent-event list are in memory only.
 
-## Detect Crossings
+## Define The Court Side
+
+The green IN dot defines which side of BOTH lines is inside. The two corresponding
+half-planes intersect to form the inside region; the opposite side of EITHER line
+is outside. Classification uses the full boundary lines, not just the visible
+segments. This only defines two boundaries, not all four court edges.
+
+For a visible corner, old four-point calibration files remain supported: an inside
+point is inferred from the corner and the two rays. Confirm visually that IN lies
+inside the court. If not, press Set Court Side and click once clearly inside the
+court, away from both white lines. The reference is then saved as `inside_point`
+alongside `points` in the same calibration file and survives restart. Reversing
+line endpoint order does not reverse the classification.
+
+If no valid reference can be inferred or loaded, alarms remain disabled until a
+reference is supplied. Auto Detect or recalibrating the lines infers a new point;
+confirm IN again afterward. These are image-plane sides, not ground-contact tests.
+
+## Detect Outside Motion
 
 - Motion is the absolute difference between consecutive grayscale frames.
 - Candidate pixels must be both bright and changing; contour area and aspect ratio
   filters suppress some noise. Initial acquisition chooses the largest candidate.
-- OpenCV's Kalman filter predicts the current track position; the closest candidate
-  inside Track Gate is associated with that track. This is not guaranteed identity.
-- A track needs at least three observations. A missing observation, an implausible
-  jump or a time gap greater than 0.25s resets it. Predictions never trigger events.
-- An event needs observations on opposite sides outside Crossing Margin. The path
-  between those observations must intersect the finite calibrated segment, not
-  just the infinite extension of the line. The margin reduces pixel jitter.
-- The segment flashes red for two seconds; the video shows CROSSING A/B, and the
-  page lists recent candidate events. Both directions are reported; neither is
-  labeled IN or OUT. Each line has a 0.5s event cooldown to suppress duplicates.
+- Only candidates whose box centers are outside either boundary by at least the
+  Boundary Margin enter the alarm tracker. The default margin is three pixels.
+  An inside moving object cannot hide an outside candidate just by being larger.
+- OpenCV's Kalman filter predicts the outside candidate's position; the closest
+  candidate inside Track Gate is associated. This is not guaranteed identity.
+- Three consecutive associated outside observations confirm the alarm. A target
+  may first appear outside and trigger without ever being observed inside.
+  Missing candidates, implausible jumps, or gaps over 0.25s reset confirmation.
+  Predictions and stationary targets do not trigger new events.
+- A line turns red and OUTSIDE MOTION A/B is displayed while a confirmed moving
+  candidate remains outside it. One continuous outside episode creates one event
+  per violated line, not a screenshot on every frame. Returning inside or losing
+  the track rearms confirmation, with a 0.5s per-line event cooldown.
 - A white shuttle against a white line may have too little contrast and be missed.
   This strict prototype prefers a missed event over bridging an unseen movement.
 
@@ -122,15 +143,15 @@ Larger values tolerate faster movement but increase mistaken associations.
 White-Line Mask shows the last automatic detection mask, not a continuous analysis
 after calibration is locked; manual calibration may leave that view blank.
 
-## Crossing Snapshots
+## Event Snapshots
 
-Every new crossing event saves the current annotated frame as a JPEG with the
+Every new outside-motion event saves the current annotated frame as a JPEG with the
 detected lines, candidate/track overlays, event timestamp and a red marker at the
-estimated trajectory/line intersection. This is the frame that confirmed the
-crossing, not necessarily the exact physical crossing instant or ground contact.
+observed outside candidate center. This is the frame that confirmed outside
+motion, not a physical ground-contact instant.
 The detector still uses candidate box centers; snapshots do not change that logic.
 
-The Crossing Snapshots section updates automatically. Click a thumbnail to open
+The Event Snapshots section updates automatically. Click a thumbnail to open
 the full image in a new tab, or Download to save it to the phone/PC. Images remain
 available after service restarts, although the live event count resets.
 
@@ -146,7 +167,9 @@ Saving is synchronous and may briefly reduce processing FPS on a Pi. If encoding
 or writing fails (for example, SD card full), detection continues and the page shows
 an error instead of pretending that an image was saved. One event produces one
 screenshot, not a new screenshot for every frame during the red-line indicator.
-These are image-plane crossing records, not automatic OUT decisions.
+New screenshots use an `outside_` filename prefix. Older `crossing_` screenshots
+are retained and labeled Crossing separately. These are image-plane outside-motion
+records, not automatic ground-contact OUT decisions.
 
 ## Stop Line Mode
 

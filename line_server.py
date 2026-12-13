@@ -44,8 +44,10 @@ def create_line_app(camera, jpeg_quality=60):
         try:
             if data.get("action") == "auto":
                 camera.detector.reset_lines()
+            elif data.get("action") == "inside":
+                camera.detector.set_inside_point(data.get("point"))
             else:
-                camera.detector.set_lines(data.get("points"))
+                camera.detector.set_lines(data.get("points"), data.get("inside_point"))
         except (TypeError, ValueError) as error:
             return {"error": str(error)}, 400
         except OSError as error:
@@ -70,7 +72,7 @@ def create_line_app(camera, jpeg_quality=60):
 
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description="Experimental two-line image crossing monitor")
+    parser = argparse.ArgumentParser(description="Experimental outside-motion monitor with two calibrated lines")
     parser.add_argument("--device", default="/dev/video0")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", default=5000, type=int)

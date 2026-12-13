@@ -29,6 +29,14 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(saved[0]["line"], "A")
         self.assertEqual(cv2.imread(str(self.directory / saved[0]["filename"])).shape, self.frame.shape)
 
+    def test_legacy_crossing_images_and_new_outside_images_can_coexist(self):
+        store = SnapshotStore(self.directory)
+        store.save(self.frame, "A")
+        store.save(self.frame, "B", kind="outside motion")
+        items = store.list()
+        self.assertEqual({item["kind"] for item in items}, {"image-plane crossing", "outside motion"})
+        self.assertTrue(items[0]["filename"].startswith("outside_"))
+
     def test_retention_preserves_unrelated_photos(self):
         store = SnapshotStore(self.directory, limit=2)
         store.save(self.frame, "A")
@@ -49,10 +57,10 @@ class SnapshotTests(unittest.TestCase):
 
     def detector_with_crossing(self):
         detector = CornerDetector(snapshot_dir=self.directory)
-        detector.set_lines([[0.5, 0.1], [0.5, 0.9], [0.1, 0.9], [0.9, 0.9]])
+        detector.set_lines([[0.5, 0.1], [0.5, 0.9], [0.1, 0.9], [0.9, 0.9]], inside_point=[0.2, 0.5])
         blank = np.full((240, 320), 40, np.uint8)
         detector.process(blank)
-        for x in (120, 132, 144, 156, 168, 180):
+        for x in (120, 132, 144, 156, 168, 180, 192):
             frame = blank.copy()
             cv2.circle(frame, (x, 100), 4, 250, -1)
             detector.process(frame)
@@ -63,6 +71,7 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(detector.event_count, 1)
         self.assertEqual(len(detector.snapshots.list()), 1)
         self.assertIn("snapshot_url", detector.events[0])
+        self.assertEqual(detector.snapshots.list()[0]["kind"], "outside motion")
         detector.process(frame)
         detector.process(frame)
         self.assertEqual(len(detector.snapshots.list()), 1)

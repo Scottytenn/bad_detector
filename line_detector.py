@@ -130,7 +130,7 @@ def detect_corner(gray, threshold=170, floor_start=45):
 
 
 class CornerDetector(ShuttleDetector):
-    def __init__(self, brightness_threshold=170, motion_threshold=22, min_area=3,
+    def __init__(self, brightness_threshold=150, motion_threshold=15, min_area=3,
                  max_area=500, trail_length=20, calibration_path=None):
         super().__init__(brightness_threshold, motion_threshold, min_area, max_area, trail_length)
         self.line_threshold = 170

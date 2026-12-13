@@ -24,7 +24,7 @@ to disable the legacy photo/video services first.
 sudo systemctl stop bad-lines
 cd ~/bad_detector
 sudo apt install -y python3-opencv python3-flask
-/usr/bin/python3 line_server.py --device /dev/video0 --width 640 --height 480 --fps 120 --fourcc MJPG --jpeg-quality 60
+/usr/bin/python3 line_server.py --device /dev/video0 --width 1280 --height 720 --fps 120 --fourcc MJPG --jpeg-quality 60
 ```
 
 Open `http://<pi-ip>:5000` from a phone or PC on a reachable local network.
@@ -45,7 +45,8 @@ bash install_line_service.sh
 The installer starts `bad-lines` immediately and enables it for future boots.
 It stops and disables `bad-photos` and the old `bad-detector` service, without
 deleting photos or calibration. System Python is used; no venv activation needed.
-The service requests 640x480 MJPG at 120 FPS and serves the page on port 5000.
+The service and manual startup defaults request 1280x720 MJPG at 120 FPS and
+serve the page on port 5000. Actual capture and processing rates may be lower.
 It starts without waiting for Wi-Fi; reaching the page still requires a working
 network connection. This does not create a hotspot or change network settings.
 If camera opening fails at boot, the process is restarted every five seconds.
@@ -66,6 +67,12 @@ sudo reboot
 Reconnect, check `systemctl is-enabled bad-lines` and
 `systemctl status bad-lines --no-pager`, then open `http://<pi-ip>:5000`.
 To run a camera program manually, stop `bad-lines` first.
+
+When updating the service configuration, `git pull` alone does not update the
+installed unit in /etc/systemd/system. Run `bash install_line_service.sh` again.
+After switching from 640x480 to 1280x720, confirm the actual field of view and
+redo Manual Calibration. Existing calibration is not automatically deleted.
+Pixel-area and tracking-gate settings may also need retuning for the new size.
 
 ## Find The Two Lines
 

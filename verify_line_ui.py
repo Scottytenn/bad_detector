@@ -27,9 +27,9 @@ def main():
     detector = CornerDetector()
 
     def produce():
-        frame = np.full((480, 640), 45, np.uint8)
-        cv2.line(frame, (320, 410), (25, 250), 230, 12)
-        cv2.line(frame, (320, 410), (610, 240), 230, 12)
+        frame = np.full((720, 1280), 45, np.uint8)
+        cv2.line(frame, (640, 615), (50, 375), 230, 20)
+        cv2.line(frame, (640, 615), (1220, 360), 230, 20)
         while not stopped.is_set():
             result = detector.process(frame)
             with lock:

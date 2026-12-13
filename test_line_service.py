@@ -18,11 +18,18 @@ class LineServiceTests(unittest.TestCase):
         command = shlex.split(self.unit["Service"]["ExecStart"])
         self.assertEqual(command[:2], ["/usr/bin/python3", "/home/scotty/bad_detector/line_server.py"])
         args = parse_args(command[2:])
-        self.assertEqual((args.width, args.height, args.fps), (640, 480, 120))
+        self.assertEqual((args.width, args.height, args.fps), (1280, 720, 120))
         self.assertEqual((args.host, args.port), ("0.0.0.0", 5000))
         self.assertEqual(args.device, "/dev/video0")
         self.assertEqual(str(args.calibration).replace("\\", "/"),
                          "/home/scotty/bad_detector/line_calibration.json")
+
+    def test_default_resolution_matches_boot_service(self):
+        defaults = parse_args([])
+        service = parse_args(shlex.split(self.unit["Service"]["ExecStart"])[2:])
+        self.assertEqual((defaults.width, defaults.height), (1280, 720))
+        self.assertEqual((defaults.width, defaults.height, defaults.fps),
+                         (service.width, service.height, service.fps))
 
     def test_camera_services_are_mutually_exclusive_and_ordered(self):
         expected = {"bad-photos.service", "bad-detector.service"}

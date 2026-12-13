@@ -22,6 +22,9 @@ Stop manually running camera programs with Ctrl+C before installation. The
 installer starts line mode now and on future boots, and disables legacy
 photo/video services. It preserves photos, calibration and network settings.
 Open `http://<pi-ip>:5000` on a reachable local network. No venv activation needed.
+Manual and boot startup default to 1280x720 MJPG with a requested 120 FPS.
+After updating, rerun the installer to apply service changes. Recalibrate the
+lines after changing resolution or camera framing; old calibration is preserved.
 
 ```bash
 sudo systemctl status bad-lines --no-pager

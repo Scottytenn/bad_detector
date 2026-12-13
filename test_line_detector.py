@@ -33,6 +33,14 @@ class GeometryTests(unittest.TestCase):
         cv2.line(image, (40, 400), (580, 240), 240, 16)
         self.assertIsNone(detect_corner(image)[0])
 
+    def test_corner_detection_at_1280_by_720(self):
+        image = cv2.resize(corner_frame(), (1280, 720))
+        lines, mask = detect_corner(image)
+        self.assertIsNotNone(lines)
+        self.assertEqual(mask.shape, (720, 1280))
+        for line in lines:
+            self.assertLess(np.linalg.norm(line[0] - [640, 615]), 30)
+
     def test_empty_floor_does_not_lock(self):
         self.assertIsNone(detect_corner(np.zeros((480, 640), np.uint8))[0])
 
@@ -139,6 +147,8 @@ class CalibrationTests(unittest.TestCase):
             loaded.process(np.zeros((480, 640), np.uint8))
             self.assertEqual(loaded.line_source, "saved")
             np.testing.assert_allclose(loaded.lines[0, 0], [319.5, 383.2])
+            loaded.process(np.zeros((720, 1280), np.uint8))
+            np.testing.assert_allclose(loaded.lines[0, 0], [639.5, 575.2])
             loaded.reset_lines()
             self.assertFalse(path.exists())
             self.assertIsNone(loaded.lines)

@@ -1,7 +1,7 @@
 # Bad Detector
 
 Raspberry Pi corner-line monitor using OpenCV. Detects two white stripes and
-reports a bright moving candidate crossing their centerlines in the image.
+reports a narrow-end head candidate crossing their centerlines in the image.
 This is experimental: it does not reliably identify a shuttle, detect ground
 contact, or judge IN/OUT. See [Line Mode](LINE_MODE.md) for calibration and tuning.
 
@@ -38,12 +38,14 @@ journalctl -u bad-lines -n 30 --no-pager
 | --- | --- |
 | line_server.py | Application entry point and web API |
 | line_detector.py | White-stripe detection, tracking and image-plane crossings |
+| head_detector.py | Raw-image silhouette recovery and conservative narrow-end head estimation |
 | line_page.html | Live view, calibration and settings |
 | stream_server.py | Required shared camera, streaming and detector helpers |
 | bad-lines.service | Boot-time service configuration |
 | install_line_service.sh | Install the service and disable legacy modes |
 | requirements.txt | Python dependencies |
 | test_line_detector.py | Detection, tracking, calibration and API tests |
+| test_head_detector.py | Head shape, uncertainty and head-only crossing tests |
 | test_line_service.py | Boot-service configuration tests |
 | verify_line_ui.py | Optional desktop/mobile browser checks with synthetic video |
 | LINE_MODE.md | Detailed operating instructions |
@@ -59,5 +61,5 @@ from competing for the camera. It does not delete old system service files.
 In a Python environment with `requirements.txt` installed:
 
 ```bash
-python -B -m unittest -v test_line_detector.py test_line_service.py
+python -B -m unittest -v test_head_detector.py test_line_detector.py test_line_service.py
 ```

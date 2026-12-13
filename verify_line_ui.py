@@ -24,14 +24,23 @@ def main():
     stopped = threading.Event()
     lock = threading.Lock()
     latest = {}
-    detector = CornerDetector()
+    detector = CornerDetector(max_area=3000)
 
     def produce():
         frame = np.full((720, 1280), 45, np.uint8)
         cv2.line(frame, (640, 615), (50, 375), 230, 20)
         cv2.line(frame, (640, 615), (1220, 360), 230, 20)
+        shuttle = np.zeros((48, 68), np.uint8)
+        cv2.circle(shuttle, (12, 24), 8, 255, -1)
+        cv2.fillConvexPoly(shuttle, np.array([[18, 20], [60, 8], [60, 40], [18, 28]]), 255)
+        tick = 0
         while not stopped.is_set():
-            result = detector.process(frame)
+            current = frame.copy()
+            if tick >= 35:
+                x = 180 + tick % 100 * 3
+                current[270:318, x:x + 68][shuttle > 0] = 240
+            result = detector.process(current)
+            tick += 1
             with lock:
                 latest.update(result)
             stopped.wait(0.04)
@@ -66,6 +75,7 @@ def main():
                     page.wait_for_function("document.querySelectorAll('#settings input').length === 8")
                     page.wait_for_function("document.querySelector('#stream').naturalWidth > 0")
                     page.wait_for_function("['auto', 'manual'].includes(document.querySelector('#source').textContent)")
+                    page.wait_for_function("document.querySelector('#headState').textContent === 'confirmed'")
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Horizontal overflow"
                     page.locator("#manual").click()
                     viewer = page.locator("#viewer")

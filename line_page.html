@@ -66,8 +66,9 @@
       </div>
       <div id="message" role="status" aria-live="polite"></div>
       <div class="status-row"><span>Lines</span><span id="source">Connecting</span></div>
-      <div class="status-row"><span>Candidate Track</span><span id="tracking">-</span></div>
-      <div class="event-head"><h2>Candidate Crossings</h2><span id="count" class="muted">0</span></div>
+      <div class="status-row"><span>Head Candidate</span><span id="headState">Uncertain</span></div>
+      <div class="status-row"><span>Head Track</span><span id="tracking">-</span></div>
+      <div class="event-head"><h2>Head Candidate Crossings</h2><span id="count" class="muted">0</span></div>
       <ol id="events"><li class="muted">No events</li></ol>
     </section>
     <aside><h2>Detection Settings</h2><div id="settings"></div></aside>
@@ -185,6 +186,7 @@
         if (status.frame_size) viewer.style.aspectRatio = `${status.frame_size[0]} / ${status.frame_size[1]}`;
         document.getElementById('source').textContent = status.source;
         document.getElementById('tracking').textContent = status.tracking ? 'Active' : 'Waiting';
+        document.getElementById('headState').textContent = status.head_state || 'uncertain';
         document.getElementById('count').textContent = status.event_count;
         const list = document.getElementById('events'); list.replaceChildren();
         if (!status.events.length) {

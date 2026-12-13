@@ -10,7 +10,6 @@ import cv2
 import numpy as np
 
 from stream_server import ShuttleDetector
-from head_detector import motion_seeds, recover_heads
 
 
 LOG = logging.getLogger(__name__)
@@ -147,9 +146,6 @@ class CornerDetector(ShuttleDetector):
         self.auto_hits = 0
         self.processed_count = 0
         self.line_mask = None
-        self.background = None
-        self.background_samples = 0
-        self.background_warmup = 30
         self.events = deque(maxlen=50)
         self.event_count = 0
         self.last_event_times = [-math.inf, -math.inf]
@@ -210,10 +206,6 @@ class CornerDetector(ShuttleDetector):
         self.track_point = None
         self.track_time = None
         self.track_hits = 0
-        self.head_point = None
-        self.head_direction = None
-        self.head_width = None
-        self.head_quality = None
         self.side_points = [None, None]
         self.trail.clear()
 
@@ -247,14 +239,9 @@ class CornerDetector(ShuttleDetector):
 
     def status(self):
         with self.settings_lock:
-            head_state = "confirmed" if self.track_hits >= 3 else \
-                "confirming" if self.head_point is not None else \
-                "warming" if self.background_samples < self.background_warmup else "uncertain"
             return {"source": self.line_source, "lines": None if self.normalized_lines is None else
                     self.normalized_lines.reshape(4, 2).tolist(), "events": list(self.events),
                     "event_count": self.event_count, "tracking": self.track_hits >= 3,
-                    "head_state": head_state,
-                    "head_point": self.head_point, "head_quality": self.head_quality,
                     "frame_size": None if self.shape is None else [self.shape[1], self.shape[0]]}
 
     def _crossings(self, point, now):
@@ -274,7 +261,7 @@ class CornerDetector(ShuttleDetector):
                         self.event_count += 1
                         event = {"id": self.event_count, "line": "AB"[index],
                                  "time": datetime.now().astimezone().isoformat(timespec="milliseconds"),
-                                 "point": result[0].tolist(), "kind": "head-candidate image-plane crossing"}
+                                 "point": result[0].tolist(), "kind": "image-plane crossing"}
                         self.events.append(event)
                         self.last_event_times[index] = now
                         LOG.info("Candidate crossing line %s: %s", event["line"], event["point"])
@@ -289,24 +276,15 @@ class CornerDetector(ShuttleDetector):
             self.kalman.transitionMatrix = np.array([[1, 0, dt, 0], [0, 1, 0, dt],
                                                       [0, 0, 1, 0], [0, 0, 0, 1]], np.float32)
             prediction = self.kalman.predict()[:2, 0]
-            ranked = sorted(candidates, key=lambda item: np.linalg.norm(np.array(item.point) - prediction))
-            if len(ranked) > 1:
-                first_distance = np.linalg.norm(np.array(ranked[0].point) - prediction)
-                second_distance = np.linalg.norm(np.array(ranked[1].point) - prediction)
-                if second_distance - first_distance < max(5, ranked[0].width / 2):
-                    self._reset_track()
-                    return None
-            if ranked and np.linalg.norm(np.array(ranked[0].point) - prediction) <= self.track_gate and \
-                    np.linalg.norm(np.array(ranked[0].point) - self.track_point) <= self.track_gate * 2 and \
-                    np.dot(ranked[0].direction, self.head_direction) > 0.5 and \
-                    0.55 <= ranked[0].width / self.head_width <= 1.8:
+            ranked = sorted(candidates, key=lambda item: np.linalg.norm(np.array(item[5:7]) - prediction))
+            if ranked and np.linalg.norm(np.array(ranked[0][5:7]) - prediction) <= self.track_gate and \
+                    np.linalg.norm(np.array(ranked[0][5:7]) - self.track_point) <= self.track_gate * 2:
                 selected = ranked[0]
             else:
                 # Never infer a crossing from predicted points or bridge a missing observation.
                 self._reset_track()
         if selected is None:
-            if len(candidates) != 1:
-                self._reset_track()
+            if not candidates:
                 return None
             selected = candidates[0]
             self.kalman = cv2.KalmanFilter(4, 2)
@@ -314,13 +292,10 @@ class CornerDetector(ShuttleDetector):
             self.kalman.processNoiseCov = np.eye(4, dtype=np.float32) * 0.05
             self.kalman.measurementNoiseCov = np.eye(2, dtype=np.float32) * 2
             self.kalman.errorCovPost = np.diag([10, 10, 10000, 10000]).astype(np.float32)
-            self.kalman.statePost = np.array([[selected.point[0]], [selected.point[1]], [0], [0]], np.float32)
+            self.kalman.statePost = np.array([[selected[5]], [selected[6]], [0], [0]], np.float32)
         else:
-            self.kalman.correct(np.array(selected.point, np.float32).reshape(2, 1))
-        point = np.array(selected.point, dtype=float)
-        self.head_point = list(map(float, point))
-        self.head_direction, self.head_width = selected.direction, selected.width
-        self.head_quality = selected.quality
+            self.kalman.correct(np.array([[selected[5]], [selected[6]]], np.float32))
+        point = np.array(selected[5:7], dtype=float)
         self.track_hits += 1
         self._crossings(point, now)
         self.track_point, self.track_time = point, now
@@ -336,8 +311,6 @@ class CornerDetector(ShuttleDetector):
         if self.shape != gray.shape:
             self.shape = gray.shape
             self.prev_gray = None
-            self.background = gray.astype(np.float32)
-            self.background_samples = 0
             self.line_mask = np.zeros_like(gray)
             self._reset_track()
             self.auto_previous, self.auto_hits = None, 0
@@ -366,45 +339,24 @@ class CornerDetector(ShuttleDetector):
         motion = np.zeros_like(gray) if self.prev_gray is None else \
             cv2.threshold(cv2.absdiff(gray, self.prev_gray), self.motion_threshold, 255, cv2.THRESH_BINARY)[1]
         candidate_mask = cv2.bitwise_and(bright, motion)
-        candidates = motion_seeds(candidate_mask, self.min_area, self.max_area)
+        candidates = self.find_candidates(candidate_mask)
         now = time.monotonic()
-        background_frame = cv2.convertScaleAbs(self.background)
-        if self.background_samples < self.background_warmup:
-            # Let camera startup frames settle before interpreting foreground shapes.
-            self.background = gray.astype(np.float32)
-            self.background_samples += 1
-            heads = []
-        else:
-            heads = recover_heads(gray, background_frame, candidates, self.motion_threshold)
-        selected = self._track(heads, now)
-        # Do not absorb moving foreground into the slowly adapting empty-scene background.
-        foreground = cv2.absdiff(gray, background_frame)
-        stable = np.uint8(foreground <= self.motion_threshold) * 255
-        cv2.accumulateWeighted(gray, self.background, 0.01, mask=stable)
+        selected = self._track(candidates, now)
         annotated = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
-        confirmed = self.track_hits >= 3
         if self.lines is not None:
             for index, line in enumerate(self.lines):
-                color = (0, 0, 255) if confirmed and now - self.last_event_times[index] < 2 else (50, 220, 50)
+                color = (0, 0, 255) if now - self.last_event_times[index] < 2 else (50, 220, 50)
                 a, b = [tuple(np.rint(point).astype(int)) for point in line]
                 cv2.line(annotated, a, b, color, 2, cv2.LINE_AA)
                 label_point = tuple(np.rint(np.mean(line, axis=0)).astype(int))
                 cv2.putText(annotated, "AB"[index], label_point, cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
         for candidate in candidates[:8]:
             _, x, y, width, height, _, _ = candidate
-            cv2.rectangle(annotated, (x, y), (x + width, y + height), (180, 180, 180), 1)
-        if selected is not None:
-            x, y, width, height = selected.bbox
-            cv2.rectangle(annotated, (x, y), (x + width, y + height), (0, 220, 255), 1)
-            cv2.circle(annotated, tuple(np.rint(selected.point).astype(int)), 5,
-                       (255, 220, 0) if confirmed else (0, 220, 255), 2)
-            label_x = max(0, min(gray.shape[1] - 50, int(selected.point[0]) + 8))
-            label_y = max(14, min(gray.shape[0] - 4, int(selected.point[1]) - 8))
-            cv2.putText(annotated, "HEAD?" if not confirmed else "HEAD", (label_x, label_y),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 220, 0), 1)
+            color = (0, 220, 255) if candidate is selected else (180, 180, 180)
+            cv2.rectangle(annotated, (x, y), (x + width, y + height), color, 1)
         self.draw_trail(annotated)
-        if confirmed and now - max(self.last_event_times) < 2 and self.events:
-            label = "HEAD CROSSING " + self.events[-1]["line"] + " (image only)"
+        if now - max(self.last_event_times) < 2 and self.events:
+            label = "CROSSING " + self.events[-1]["line"] + " (image only)"
             cv2.putText(annotated, label, (10, 80), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
         self.frame_count += 1
         if now - self.last_time >= 1 or now < self.last_time:

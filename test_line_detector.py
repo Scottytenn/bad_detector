@@ -8,8 +8,6 @@ import numpy as np
 
 from line_detector import CornerDetector, detect_corner, signed_distance
 from line_server import create_line_app
-from head_detector import HeadCandidate
-from test_head_detector import shuttle_mask
 
 
 def corner_frame():
@@ -79,7 +77,7 @@ class CrossingTests(unittest.TestCase):
         self.observe((85, 80), 2)
         self.assertEqual(self.detector.event_count, 2)
         self.assertEqual(self.detector.events[0]["line"], "A")
-        self.assertEqual(self.detector.events[0]["kind"], "head-candidate image-plane crossing")
+        self.assertEqual(self.detector.events[0]["kind"], "image-plane crossing")
         np.testing.assert_allclose(self.detector.events[0]["point"], [100, 80])
 
     def test_deadband_prevents_jitter_events(self):
@@ -117,21 +115,19 @@ class CrossingTests(unittest.TestCase):
         self.assertEqual(self.detector.events[0]["line"], "B")
 
     def test_actual_frames_generate_event(self):
-        detector = CornerDetector(max_area=3000)
+        detector = CornerDetector()
         detector.set_lines([[0.5, 0.1], [0.5, 0.9], [0.1, 0.9], [0.9, 0.9]])
         blank = np.full((240, 320), 40, np.uint8)
-        for _ in range(detector.background_warmup):
-            detector.process(blank)
-        mask = shuttle_mask()
-        for x in (110, 122, 134, 146, 158, 170):
+        detector.process(blank)
+        for x in (120, 132, 144, 156, 168, 180):
             frame = blank.copy()
-            frame[76:124, x:x + 68][mask > 0] = 240
+            cv2.circle(frame, (x, 100), 4, 250, -1)
             detector.process(frame)
         self.assertEqual(detector.event_count, 1)
         self.assertEqual(detector.events[0]["line"], "A")
 
     def test_missing_detection_restarts_identity(self):
-        candidate = lambda x: HeadCandidate(600, (x - 8, 60, 60, 40), (x, 80), (-1, 0), 16, 0.4)
+        candidate = lambda x: (40, x - 3, 77, 6, 6, x, 80)
         self.detector._track([candidate(80)], 0)
         self.detector._track([candidate(90)], 0.03)
         self.detector._track([], 0.06)
@@ -182,8 +178,6 @@ class WebTests(unittest.TestCase):
     def test_page_status_and_debug_view(self):
         self.assertIn(b"Corner Line Monitor", self.client.get("/").data)
         self.assertEqual(self.client.get("/line-status").json["source"], "searching")
-        self.assertEqual(self.client.get("/line-status").json["head_state"], "warming")
-        self.assertIsNone(self.client.get("/line-status").json["head_point"])
         self.assertEqual(self.client.get("/video_feed/lines").data, b"test-lines")
         self.assertEqual(self.client.get("/video_feed/annotated").data, b"test-annotated")
 

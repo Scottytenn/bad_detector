@@ -4,7 +4,7 @@ set -euo pipefail
 PROJECT_DIR="/home/scotty/bad_detector"
 SERVICE_NAME="bad-lines.service"
 
-for file in line_server.py line_detector.py head_detector.py line_page.html stream_server.py "$SERVICE_NAME"; do
+for file in line_server.py line_detector.py line_page.html stream_server.py "$SERVICE_NAME"; do
   if [ ! -r "$PROJECT_DIR/$file" ]; then
     echo "Missing or unreadable: $PROJECT_DIR/$file"
     echo "Copy the line-mode files into $PROJECT_DIR first."

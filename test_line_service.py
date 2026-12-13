@@ -53,7 +53,6 @@ class LineServiceTests(unittest.TestCase):
         script = (ROOT / "install_line_service.sh").read_text()
         self.assertLess(script.index('line_server.py" --help'), script.index("disable --now"))
         self.assertIn("for old_service in bad-photos.service bad-detector.service", script)
-        self.assertIn("head_detector.py", script)
         self.assertIn('enable "$SERVICE_NAME"', script)
         self.assertIn('restart "$SERVICE_NAME"', script)
         self.assertNotIn("rm ", script)

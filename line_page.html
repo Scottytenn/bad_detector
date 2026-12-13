@@ -34,6 +34,14 @@
     .muted { color: #66736c; }
     #message { min-height: 24px; margin: 6px 0; color: #9c302c; overflow-wrap: anywhere; }
     #calibrationStep { color: #25754b; }
+    .snapshot-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr)); gap: 14px; }
+    .snapshot { margin: 0; min-width: 0; border: 1px solid #d5dada; border-radius: 4px; overflow: hidden; background: white; }
+    .snapshot img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #151716; }
+    .snapshot figcaption { padding: 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+    .snapshot time { width: 100%; font-size: 12px; color: #66736c; overflow-wrap: anywhere; }
+    .snapshot a { color: #25754b; }
+    .snapshot figcaption a { margin-left: auto; }
+    #snapshotError { color: #9c302c; min-height: 20px; overflow-wrap: anywhere; }
     @media (max-width: 760px) {
       header { padding: 14px; }
       main { display: block; padding: 12px; }
@@ -69,6 +77,10 @@
       <div class="status-row"><span>Candidate Track</span><span id="tracking">-</span></div>
       <div class="event-head"><h2>Candidate Crossings</h2><span id="count" class="muted">0</span></div>
       <ol id="events"><li class="muted">No events</li></ol>
+      <div class="event-head"><h2>Crossing Snapshots</h2><span id="snapshotCount" class="muted">0</span></div>
+      <p id="snapshotError" role="status" aria-live="polite"></p>
+      <p id="snapshotEmpty" class="muted">No snapshots</p>
+      <div id="snapshots" class="snapshot-grid"></div>
     </section>
     <aside><h2>Detection Settings</h2><div id="settings"></div></aside>
   </main>
@@ -90,6 +102,7 @@
     const message = document.getElementById('message');
     let points = null;
     let pendingSaves = Promise.resolve();
+    let snapshotSignature = '';
     async function api(url, body) {
       const response = await fetch(url, body === undefined ? {} : {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
@@ -179,6 +192,34 @@
         row.append(caption, input); parent.append(row);
       });
     }
+    async function loadSnapshots() {
+      try {
+        const result = await api('/snapshots');
+        const signature = result.snapshots.map(item => item.filename).join('|');
+        document.getElementById('snapshotCount').textContent = result.snapshots.length;
+        document.getElementById('snapshotEmpty').hidden = result.snapshots.length > 0;
+        if (signature === snapshotSignature) return;
+        snapshotSignature = signature;
+        const gallery = document.getElementById('snapshots');
+        gallery.replaceChildren();
+        result.snapshots.forEach(item => {
+          const figure = document.createElement('figure'); figure.className = 'snapshot';
+          const open = document.createElement('a');
+          open.href = item.url; open.target = '_blank'; open.rel = 'noopener';
+          open.setAttribute('aria-label', `Open line ${item.line} crossing snapshot`);
+          const img = document.createElement('img');
+          img.src = item.url; img.alt = `Line ${item.line} crossing`; img.loading = 'lazy';
+          open.append(img);
+          const caption = document.createElement('figcaption');
+          const label = document.createElement('strong'); label.textContent = `Line ${item.line}`;
+          const download = document.createElement('a');
+          download.href = item.download_url; download.textContent = 'Download'; download.download = item.filename;
+          const timestamp = document.createElement('time'); timestamp.dateTime = item.time;
+          timestamp.textContent = new Date(item.time).toLocaleString();
+          caption.append(label, download, timestamp); figure.append(open, caption); gallery.append(figure);
+        });
+      } catch (error) { document.getElementById('snapshotError').textContent = 'Saved snapshots unavailable'; }
+    }
     async function pollStatus() {
       try {
         const status = await api('/line-status');
@@ -186,6 +227,7 @@
         document.getElementById('source').textContent = status.source;
         document.getElementById('tracking').textContent = status.tracking ? 'Active' : 'Waiting';
         document.getElementById('count').textContent = status.event_count;
+        document.getElementById('snapshotError').textContent = status.snapshot_error || '';
         const list = document.getElementById('events'); list.replaceChildren();
         if (!status.events.length) {
           const empty = document.createElement('li'); empty.className = 'muted'; empty.textContent = 'No events'; list.append(empty);
@@ -197,6 +239,7 @@
           row.append(label, time); list.append(row);
         });
       } catch (error) { document.getElementById('source').textContent = 'Disconnected'; }
+      await loadSnapshots();
     }
     loadSettings().catch(error => { message.textContent = error.message; });
     (async function poll() { await pollStatus(); setTimeout(poll, 800); })();

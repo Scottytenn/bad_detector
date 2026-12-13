@@ -2,6 +2,7 @@
 
 import argparse
 from pathlib import Path
+from queue import Empty, Queue
 import tempfile
 import threading
 import time
@@ -24,14 +25,26 @@ def main():
     stopped = threading.Event()
     lock = threading.Lock()
     latest = {}
-    detector = CornerDetector()
+    snapshot_directory = tempfile.TemporaryDirectory(prefix="bad-line-snapshots-")
+    detector = CornerDetector(snapshot_dir=snapshot_directory.name)
+    crossings = Queue()
 
     def produce():
         frame = np.full((720, 1280), 45, np.uint8)
         cv2.line(frame, (640, 615), (50, 375), 230, 20)
         cv2.line(frame, (640, 615), (1220, 360), 230, 20)
+        points = []
         while not stopped.is_set():
-            result = detector.process(frame)
+            if not points:
+                try:
+                    points = crossings.get_nowait()
+                except Empty:
+                    pass
+            current = frame.copy()
+            if points:
+                point = tuple(np.rint(points.pop(0)).astype(int))
+                cv2.circle(current, point, 5, 255, -1)
+            result = detector.process(current)
             with lock:
                 latest.update(result)
             stopped.wait(0.04)
@@ -86,11 +99,23 @@ def main():
                         middle = line.mean(axis=0)
                         direction = line[1] - line[0]
                         normal = np.array([-direction[1], direction[0]]) / np.linalg.norm(direction)
-                        detector.track_hits = 4
-                        detector._crossings(middle - normal * 12, time.monotonic())
-                        detector._crossings(middle + normal * 12, time.monotonic())
-                    page.wait_for_function("Number(document.querySelector('#count').textContent) > 0")
+                        old_count = detector.event_count
+                    crossings.put([middle + normal * offset for offset in (-60, -45, -30, -15, 15, 30, 45)])
+                    page.wait_for_function("old => Number(document.querySelector('#count').textContent) > old", arg=old_count)
                     assert 'Line A' in page.locator('#events').inner_text()
+                    page.wait_for_function("document.querySelectorAll('.snapshot').length > 0")
+                    thumbnail = page.locator('.snapshot img').first
+                    thumbnail.scroll_into_view_if_needed()
+                    page.wait_for_function("document.querySelector('.snapshot img').naturalWidth > 0")
+                    with page.expect_popup() as popup_info:
+                        page.locator('.snapshot > a').first.click()
+                    popup = popup_info.value
+                    popup.wait_for_load_state('domcontentloaded')
+                    assert '/snapshots/' in popup.url
+                    popup.close()
+                    with page.expect_download() as download_info:
+                        page.locator('.snapshot figcaption a').first.click()
+                    assert download_info.value.suggested_filename.endswith('.jpg')
                     page.locator("#view").select_option("lines")
                     page.wait_for_timeout(200)
                     assert page.locator("#stream").get_attribute("src") == "/video_feed/lines"
@@ -102,10 +127,11 @@ def main():
                     green = (pixels[:, :, 1] > pixels[:, :, 0] + 40) & (pixels[:, :, 1] > pixels[:, :, 2] + 40)
                     assert np.count_nonzero(green) > 20, "Annotated camera image is blank or missing line overlays"
                     page.screenshot(path=str(args.output / f"lines-{name}.png"), full_page=True)
+                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Snapshot gallery overflow"
                     assert not errors, errors
                     page.locator('#auto').click()
                     page.wait_for_function("document.querySelector('#source').textContent === 'auto'")
-                    print(f"PASS {name}: live image, four-point calibration, auto detection, slider, events, debug view, layout, JS")
+                    print(f"PASS {name}: camera, calibration, settings, actual crossing, snapshot preview/download, layout, JS")
                     page.close()
             finally:
                 browser.close()
@@ -115,6 +141,7 @@ def main():
         server.server_close()
         producer.join(timeout=3)
         serving.join(timeout=3)
+        snapshot_directory.cleanup()
     print(f"Screenshots: {args.output}")
 
 

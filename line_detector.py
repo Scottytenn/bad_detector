@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 
 from stream_server import ShuttleDetector
+from snapshot_store import SnapshotStore
 
 
 LOG = logging.getLogger(__name__)
@@ -131,7 +132,7 @@ def detect_corner(gray, threshold=170, floor_start=45):
 
 class CornerDetector(ShuttleDetector):
     def __init__(self, brightness_threshold=100, motion_threshold=15, min_area=3,
-                 max_area=500, trail_length=20, calibration_path=None):
+                 max_area=500, trail_length=20, calibration_path=None, snapshot_dir=None):
         super().__init__(brightness_threshold, motion_threshold, min_area, max_area, trail_length)
         self.line_threshold = 170
         self.floor_start = 45
@@ -148,6 +149,8 @@ class CornerDetector(ShuttleDetector):
         self.line_mask = None
         self.events = deque(maxlen=50)
         self.event_count = 0
+        self.snapshots = SnapshotStore(snapshot_dir) if snapshot_dir is not None else None
+        self.snapshot_error = None
         self.last_event_times = [-math.inf, -math.inf]
         self.last_time = time.monotonic()
         self._reset_track()
@@ -242,6 +245,7 @@ class CornerDetector(ShuttleDetector):
             return {"source": self.line_source, "lines": None if self.normalized_lines is None else
                     self.normalized_lines.reshape(4, 2).tolist(), "events": list(self.events),
                     "event_count": self.event_count, "tracking": self.track_hits >= 3,
+                    "snapshot_error": self.snapshot_error,
                     "frame_size": None if self.shape is None else [self.shape[1], self.shape[0]]}
 
     def _crossings(self, point, now):
@@ -341,6 +345,7 @@ class CornerDetector(ShuttleDetector):
         candidate_mask = cv2.bitwise_and(bright, motion)
         candidates = self.find_candidates(candidate_mask)
         now = time.monotonic()
+        old_count = self.event_count
         selected = self._track(candidates, now)
         annotated = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
         if self.lines is not None:
@@ -364,6 +369,21 @@ class CornerDetector(ShuttleDetector):
             self.frame_count, self.last_time = 0, now
         cv2.putText(annotated, f"FPS {self.measured_fps:.1f}  lines: {self.line_source}",
                     (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (50, 220, 50), 1)
+        if self.snapshots is not None:
+            for event in self.events:
+                if event["id"] <= old_count:
+                    continue
+                captured = annotated.copy()
+                point = tuple(np.rint(event["point"]).astype(int))
+                cv2.drawMarker(captured, point, (0, 0, 255), cv2.MARKER_CROSS, 18, 2)
+                cv2.putText(captured, f"Line {event['line']} | {event['time']}", (10, captured.shape[0] - 12),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 220, 255), 1)
+                try:
+                    event["snapshot_url"] = self.snapshots.save(captured, event["line"])
+                    self.snapshot_error = None
+                except (OSError, cv2.error):
+                    self.snapshot_error = "Could not save snapshot; check SD card space and permissions"
+                    LOG.exception("Crossing %s snapshot failed", event["id"])
         self.prev_gray = gray.copy()
         return {"annotated": annotated, "candidate": cv2.cvtColor(candidate_mask, cv2.COLOR_GRAY2BGR),
                 "motion": cv2.cvtColor(motion, cv2.COLOR_GRAY2BGR),

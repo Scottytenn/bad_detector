@@ -3,3 +3,4 @@
 /line_calibration.tmp
 __pycache__/
 *.py[cod]
+/snapshots/

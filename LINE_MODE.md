@@ -11,7 +11,7 @@ a missed crossing. Inspect the overlays before trusting any candidate event.
 
 ```powershell
 cd D:\Project\bad_detector
-scp line_server.py line_detector.py line_page.html stream_server.py bad-lines.service install_line_service.sh scotty@<pi-ip>:~/bad_detector/
+scp line_server.py line_detector.py snapshot_store.py line_page.html stream_server.py bad-lines.service install_line_service.sh scotty@<pi-ip>:~/bad_detector/
 ```
 
 ## Run On Pi
@@ -122,6 +122,32 @@ Larger values tolerate faster movement but increase mistaken associations.
 White-Line Mask shows the last automatic detection mask, not a continuous analysis
 after calibration is locked; manual calibration may leave that view blank.
 
+## Crossing Snapshots
+
+Every new crossing event saves the current annotated frame as a JPEG with the
+detected lines, candidate/track overlays, event timestamp and a red marker at the
+estimated trajectory/line intersection. This is the frame that confirmed the
+crossing, not necessarily the exact physical crossing instant or ground contact.
+The detector still uses candidate box centers; snapshots do not change that logic.
+
+The Crossing Snapshots section updates automatically. Click a thumbnail to open
+the full image in a new tab, or Download to save it to the phone/PC. Images remain
+available after service restarts, although the live event count resets.
+
+Default directory: `/home/scotty/bad_detector/snapshots`.
+Only the newest 50 feature-generated screenshots are retained; older generated
+screenshots are automatically removed when a new one is saved. Existing photos,
+calibration, and unrelated files in this directory are not pruned. Saved screenshots
+are excluded from Git. Use `--snapshots /path/to/folder` to choose another directory.
+The local web server exposes those screenshots to clients that can reach it, so
+keep it on a trusted network. No files outside the snapshot directory are served.
+
+Saving is synchronous and may briefly reduce processing FPS on a Pi. If encoding
+or writing fails (for example, SD card full), detection continues and the page shows
+an error instead of pretending that an image was saved. One event produces one
+screenshot, not a new screenshot for every frame during the red-line indicator.
+These are image-plane crossing records, not automatic OUT decisions.
+
 ## Stop Line Mode
 
 If running manually, press Ctrl+C. To stop the boot service for this session:
@@ -139,7 +165,7 @@ on older Pis. Existing photos and saved calibration are not deleted.
 ## Local Tests
 
 ```powershell
-python -B -m unittest -v test_line_detector.py test_line_service.py
+python -B -m unittest -v test_snapshots.py test_line_detector.py test_line_service.py
 ```
 
 For a Windows USB camera, use `python line_server.py --device 0 --fps 30`.
